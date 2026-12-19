@@ -54,6 +54,8 @@ function checkPng(buf: Buffer, label: string): void {
   let seenIhdr = false;
   let seenIend = false;
   let seenIdat = false;
+  let seenPlte = false;
+  let ihdrColorType = -1;
   let first = true;
   while (off < buf.length) {
     if (off + 8 > buf.length) fail(`${label}: truncated chunk header at ${off}`);
@@ -65,6 +67,10 @@ function checkPng(buf: Buffer, label: string): void {
     const actualCrc = crc32(buf, off + 4, off + 8 + len);
     if (storedCrc !== actualCrc) fail(`${label}: CRC mismatch in chunk ${type} at ${off}`);
     if (type === "IDAT") seenIdat = true;
+    if (type === "PLTE") {
+      if (len % 3 !== 0 || len === 0 || len > 768) fail(`${label}: bad PLTE length ${len}`);
+      seenPlte = true;
+    }
     if (first) {
       if (type !== "IHDR") fail(`${label}: first chunk is ${type}, expected IHDR`);
       if (len !== 13) fail(`${label}: IHDR length ${len}, expected 13`);
@@ -78,11 +84,12 @@ function checkPng(buf: Buffer, label: string): void {
       const compression = buf[off + 18];
       const filter = buf[off + 19];
       const interlace = buf[off + 20];
-      if (![1, 2, 4, 8, 16].includes(bitDepth)) fail(`${label}: bad IHDR bit depth ${bitDepth}`);
-      if (![0, 2, 3, 4, 6].includes(colorType)) fail(`${label}: bad IHDR color type ${colorType}`);
+      if (bitDepth !== 8) fail(`${label}: IHDR bit depth must be 8, got ${bitDepth}`);
+      if (![2, 3, 6].includes(colorType)) fail(`${label}: IHDR color type must be 2, 3 or 6, got ${colorType}`);
       if (compression !== 0) fail(`${label}: bad IHDR compression ${compression}`);
       if (filter !== 0) fail(`${label}: bad IHDR filter ${filter}`);
-      if (interlace !== 0 && interlace !== 1) fail(`${label}: bad IHDR interlace ${interlace}`);
+      if (interlace !== 0) fail(`${label}: IHDR interlace must be 0 (non-interlaced), got ${interlace}`);
+      ihdrColorType = colorType;
       seenIhdr = true;
       first = false;
     }
@@ -95,6 +102,7 @@ function checkPng(buf: Buffer, label: string): void {
     off = off + 12 + len;
   }
   if (!seenIhdr) fail(`${label}: missing IHDR`);
+  if (ihdrColorType === 3 && !seenPlte) fail(`${label}: color type 3 requires a PLTE chunk`);
   if (!seenIdat) fail(`${label}: missing IDAT`);
   if (!seenIend) fail(`${label}: missing IEND`);
   if (off !== buf.length) fail(`${label}: ${buf.length - off} trailing bytes after IEND`);
@@ -113,7 +121,9 @@ function main(): void {
   const back = readFileSync(outPath);
   if (!back.equals(data)) fail("read-back bytes differ from asset");
   checkPng(back, "output");
-  const mode = statSync(outPath).mode & 0o777;
+  const outStat = statSync(outPath);
+  if (outStat.size !== data.length) fail(`output size is ${outStat.size}, expected ${data.length}`);
+  const mode = outStat.mode & 0o777;
   if (mode !== 0o644) fail(`output mode is ${mode.toString(8)}, expected 644`);
   console.log(`ok: wrote ${back.length} bytes to ${outPath} (mode 644)`);
 }
